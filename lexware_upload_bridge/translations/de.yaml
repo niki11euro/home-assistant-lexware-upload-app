@@ -55,7 +55,7 @@ configuration:
       fuer spaetere lokale Automatisierungen.
   archive_subdirectory:
     name: Archivordner unter share
-    description: Muss unter Belege liegen. Standard Belege/Lexware Upload.
+    description: Standard für neue Installationen ist Belege/Lexware Upload. Bei Updates den bisherigen Pfad beibehalten.
   max_upload_bytes:
     name: Maximale Uploadgroesse in Byte
   scan_timeout_seconds:

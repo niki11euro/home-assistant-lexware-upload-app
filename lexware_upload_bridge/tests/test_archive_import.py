@@ -298,3 +298,68 @@ def test_nonempty_import_rejection_precedes_recovery_archive_writes(tmp_path, ar
         open_store(tmp_path / "old-data", share, settings, import_history=True)
     assert error.value.code == "archive_import_nonempty" and snapshot(root) == before
 
+
+
+def existing_install(root):
+    data = root / "data"
+    share = root / "share"
+    path = "Sample.Co/Lexware Upload"
+    for folder in (data, share / path):
+        folder.mkdir(parents=True)
+        (folder / ".sampleco-lexware-upload-bridge").write_bytes(
+            b"Sample.Co Lexware Upload Bridge storage v1\n")
+    return data, share, {"archive_subdirectory": path}
+
+
+def test_verified_existing_storage_reopens_same_journal_and_scope(tmp_path):
+    from run import prepare_owned_directory
+    data, share, options = existing_install(tmp_path)
+    settings, requested = parse_startup_options(options, data_root=data, share_root=share)
+    assert not requested
+    assert settings.storage_scope == "Sample.Co"
+    for folder in (data, share / options["archive_subdirectory"]):
+        prepare_owned_directory(folder, settings.storage_scope)
+    old = open_store(data, share, settings)
+    try:
+        job = seed_job(old)
+        assert job["scope"] == "Sample.Co"
+        assert old.root == share / options["archive_subdirectory"]
+    finally:
+        old.close()
+    before = snapshot(share)
+    reopened = open_store(data, share, settings)
+    try:
+        assert reopened.get(job["id"]) == job
+    finally:
+        reopened.close()
+    assert snapshot(share) == before
+
+
+@pytest.mark.parametrize("kind", ["missing", "foreign", "symlink", "hardlink"])
+@pytest.mark.parametrize("location", ["data", "archive"])
+def test_unverified_existing_storage_cannot_be_adopted(tmp_path, kind, location):
+    data, share, options = existing_install(tmp_path)
+    folder = data if location == "data" else share / options["archive_subdirectory"]
+    marker = folder / ".sampleco-lexware-upload-bridge"
+    source = tmp_path / "source"
+    marker.rename(source)
+    if kind == "foreign":
+        marker.write_text("Another Lexware Upload Bridge storage v1\n")
+    elif kind == "symlink":
+        marker.symlink_to(source)
+    elif kind == "hardlink":
+        marker.hardlink_to(source)
+    with pytest.raises(BridgeError):
+        parse_startup_options(options, data_root=data, share_root=share)
+    assert not (data / "jobs.sqlite3").exists()
+
+
+def test_explicit_scope_override_or_path_escape_is_rejected(tmp_path):
+    data, share, options = existing_install(tmp_path)
+    with pytest.raises(BridgeError):
+        parse_startup_options({**options, "storage_scope": "Sample.Co"}, data_root=data, share_root=share)
+    with pytest.raises(BridgeError):
+        parse_startup_options(options)
+    with pytest.raises(BridgeError):
+        parse_startup_options({"archive_subdirectory": "Sample.Co/../private"},
+                              data_root=data, share_root=share)

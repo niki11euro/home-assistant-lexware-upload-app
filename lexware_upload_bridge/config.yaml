@@ -1,5 +1,5 @@
 name: Lexware Upload
-version: 0.5.0
+version: 0.5.1
 slug: lexware_upload_bridge
 description: Belege scannen, lokal sichern und direkt ueber die Lexware-API hochladen.
 arch:

@@ -51,3 +51,7 @@ Vorher [Changelog](CHANGELOG.md) lesen und App-Daten sowie Share-Archiv sichern.
 ## Ablage
 
 Das Journal liegt unter `/data/bridge/jobs.sqlite3`, die Belegdateien unter `/share/Belege/Lexware Upload/YYYY-MM/<Auftrags-ID>/`. Der Archivpfad muss innerhalb des Belegbereichs bleiben. Original und Uploadkopie bleiben auch bei Fehlern erhalten; es gibt keine automatische Aufräumfunktion.
+
+### Bestehende Installationen
+
+Bei Updates den eingestellten Archivpfad beibehalten. Die App erkennt ältere Belegbereiche nur anhand übereinstimmender Markierungen im privaten Datenordner und im bisherigen Archiv. Stimmen diese nicht überein, bricht der Start ab. In diesem Fall beide Bestandteile der Sicherung prüfen. Kein neues Archiv anlegen und keinen Import für einen normalen Versionswechsel aktivieren.

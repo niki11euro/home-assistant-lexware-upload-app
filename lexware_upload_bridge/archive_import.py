@@ -16,11 +16,19 @@ import sqlite3
 import stat
 from urllib.parse import quote
 
-from bridge import (BridgeError, MAX_PIXELS, MAX_SOURCE_BYTES, SAFE_FILENAME,
+from bridge import (BridgeError, DEFAULT_SCOPE, MAX_PIXELS, MAX_SOURCE_BYTES, SAFE_FILENAME,
                     SCAN_CONFIGURATION_FIELDS, Settings, Store, UUID_RE,
                     archive_subdir, checked_directory, image_info, sanitize_scan_profile)
 
-MARKER = ".belege-lexware-upload-bridge"
+def marker_name(scope: str) -> str:
+    return "." + scope.lower().replace(".", "") + "-lexware-upload-bridge"
+
+
+def marker_payload(scope: str) -> bytes:
+    return f"{scope} Lexware Upload Bridge storage v1\n".encode("ascii")
+
+
+MARKER = marker_name(DEFAULT_SCOPE)
 MAX_RECORD_BYTES = 65_536
 MAX_ACK_BYTES = 8192
 MAX_JOBS = 10_000
@@ -39,14 +47,40 @@ def _invalid() -> BridgeError:
     return BridgeError("archive_import_invalid", "Archivhistorie ist unvollstaendig oder nicht eindeutig verifizierbar. Alte App und Sicherung pruefen; nichts importiert.", 409)
 
 
-def parse_startup_options(raw: object) -> tuple[Settings, bool]:
+def _verified_scope(options: dict, data_root: Path | None, share_root: Path | None) -> str:
+    """Continue an existing installation only if both storage markers match."""
+    value = options.get("archive_subdirectory")
+    if not isinstance(value, str) or data_root is None or share_root is None:
+        return DEFAULT_SCOPE
+    scope = value.partition("/")[0]
+    if scope == DEFAULT_SCOPE:
+        return DEFAULT_SCOPE
+    # Validate the structure before any filesystem access. Never derive new
+    # installation paths from an unverified legacy name or a share marker alone.
+    rel = archive_subdir(value, scope=scope)
+    try:
+        for folder in (data_root, share_root / rel):
+            checked_directory(folder, create=False)
+            check_owned_marker(folder, scope)
+    except (OSError, BridgeError):
+        raise BridgeError("wrong_scope", "Kein passendes bestehendes Belegarchiv gefunden.") from None
+    return scope
+
+
+def check_owned_marker(folder: Path, scope: str) -> None:
+    if _Evidence().read(folder / marker_name(scope), 128) != marker_payload(scope):
+        raise _invalid()
+
+
+def parse_startup_options(raw: object, *, data_root: Path | None = None,
+                          share_root: Path | None = None) -> tuple[Settings, bool]:
     if not isinstance(raw, dict):
         raise BridgeError("invalid_options", "Die App-Einstellungen muessen ein Objekt sein.")
     options = dict(raw)
     requested = options.pop("import_archive_history", False)
     if type(requested) is not bool:
         raise BridgeError("invalid_import_flag", "Archivimport muss ein Schalter sein.")
-    settings = Settings.from_dict(options)
+    settings = Settings.from_dict(options, storage_scope=_verified_scope(options, data_root, share_root))
     if requested and (settings.scan_enabled or settings.upload_enabled):
         raise BridgeError("archive_import_gates", "Fuer den Archivimport Scannen und Upload beide ausschalten.", 409)
     return settings, requested
@@ -167,9 +201,9 @@ def _validate_image(job: dict, kind: str, directory: Path, evidence: _Evidence) 
     return meta["filename"]
 
 
-def _validate_job(job: dict, month: str, jid: str, directory: Path, evidence: _Evidence) -> None:
+def _validate_job(job: dict, month: str, jid: str, directory: Path, evidence: _Evidence, scope: str) -> None:
     if (set(job) - BASE_FIELDS - OPTIONAL_FIELDS or not BASE_FIELDS <= set(job) or
-            job["id"] != jid or job["month"] != month or job["scope"] != "Belege" or
+            job["id"] != jid or job["month"] != month or job["scope"] != scope or
             job["status"] not in {"uploaded", "duplicate"} or job["error"] is not None or
             job["want_upload"] is not True or type(job["resolution"]) is not int or
             not 75 <= job["resolution"] <= 1200 or not _uuid(job["file_id"]) or
@@ -218,11 +252,11 @@ def _validate_job(job: dict, month: str, jid: str, directory: Path, evidence: _E
         raise _invalid()
 
 
-def _records(root: Path) -> tuple[list[dict], _Evidence]:
+def _records(root: Path, scope: str) -> tuple[list[dict], _Evidence]:
     evidence = _Evidence()
     jobs: dict[str, dict] = {}
     for month in evidence.children(root):
-        if month.name == MARKER:
+        if month.name == marker_name(scope):
             evidence.read(month, 128)
             continue
         if not re.fullmatch(r"\d{4}-(?:0[1-9]|1[0-2])", month.name) or month.name.startswith("0000-"):
@@ -232,7 +266,7 @@ def _records(root: Path) -> tuple[list[dict], _Evidence]:
                 raise _invalid()
             checked_directory(directory, create=False)
             job = _json(evidence.read(directory / "status.json", MAX_RECORD_BYTES))
-            _validate_job(job, month.name, directory.name, directory, evidence)
+            _validate_job(job, month.name, directory.name, directory, evidence, scope)
             jobs[directory.name] = job
     if not jobs:
         raise BridgeError("archive_import_empty", "Keine bestaetigte Archivhistorie zum Import vorhanden.", 409)
@@ -270,17 +304,17 @@ def open_store(data_root: Path, share_root: Path, settings: Settings, *, import_
         if import_history and (settings.scan_enabled or settings.upload_enabled):
             raise BridgeError("archive_import_gates", "Fuer den Archivimport Scannen und Upload beide ausschalten.", 409)
         checked_directory(data_root, create=True)
-        root = checked_directory(share_root / archive_subdir(settings.archive_subdirectory), create=True)
+        root = checked_directory(share_root / archive_subdir(settings.archive_subdirectory, scope=settings.storage_scope), create=True)
         populated = _has_rows(data_root)
         if import_history and populated:
             raise BridgeError("archive_import_nonempty", "Die Auftragsdatenbank ist bereits befuellt. Import-Schalter ausschalten; nichts importiert.", 409)
         if not populated:
             contents = list(root.iterdir())
-            if not import_history and any(path.name != MARKER for path in contents):
+            if not import_history and any(path.name != marker_name(settings.storage_scope) for path in contents):
                 raise BridgeError("archive_import_required", "Vorhandene Archivhistorie trifft auf eine leere Auftragsdatenbank. Erst ausdruecklich bei ausgeschaltetem Scan und Upload importieren.", 409)
         if not import_history:
             return Store(data_root, share_root, settings)
-        jobs, evidence = _records(root)
+        jobs, evidence = _records(root, settings.storage_scope)
         store = Store(data_root, share_root, settings)
         with store.db:
             store.db.execute("BEGIN IMMEDIATE")

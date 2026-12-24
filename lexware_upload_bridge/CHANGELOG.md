@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.1
+
+- Der allgemeine App-Name und die Beispiele sind unabhängig von der jeweiligen Installation.
+- Bestehende Belegarchive werden anhand der vorhandenen Markierungen geprüft. Archivpfad und Journal bleiben bei einem regulären Update erhalten.
+- Vier Laufzeitbibliotheken, das Testpaket für asynchrone Tests und zwei GitHub Actions sind aktualisiert.
+
 ## 0.5.0
 
 - Eigenes öffentliches Home-Assistant-App-Repository mit vorgebauten GHCR-Images für AMD64 und ARM64. Weitere Versionen können nach der einmaligen Migration über die App-Seite aktualisiert werden.

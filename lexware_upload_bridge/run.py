@@ -7,23 +7,27 @@ import logging
 import os
 from pathlib import Path
 from aiohttp import web
-from bridge import BridgeError, Manager, Settings, Store, archive_subdir, checked_directory, make_app
-from archive_import import open_store, parse_startup_options
+from bridge import BridgeError, DEFAULT_SCOPE, Manager, archive_subdir, checked_directory, make_app
+from archive_import import check_owned_marker, marker_name, marker_payload, open_store, parse_startup_options
 
 UID, GID = 10001, 10001
-MARKER = ".belege-lexware-upload-bridge"
 
 
-def prepare_owned_directory(path: Path) -> None:
+def prepare_owned_directory(path: Path, scope: str = DEFAULT_SCOPE) -> None:
     existed = path.exists()
     checked_directory(path, create=True)
-    marker = path / MARKER
+    marker = path / marker_name(scope)
     if marker.is_symlink():
         raise BridgeError("unsafe_marker", "Ungueltige Archiv-Markierung.")
     if existed and not marker.exists() and any(path.iterdir()):
         raise BridgeError("occupied_directory", "Zielordner ist nicht leer und gehoert nicht dieser App.")
-    if not marker.exists():
-        marker.write_text("Belege Lexware Upload Bridge storage v1\n", encoding="utf-8")
+    if marker.exists():
+        check_owned_marker(path, scope)
+    elif scope == DEFAULT_SCOPE:
+        with marker.open("xb") as handle:
+            handle.write(marker_payload(scope))
+    else:
+        raise BridgeError("unsafe_marker", "Bestehende Archiv-Markierung fehlt.")
     os.chmod(path, 0o750)
     if os.geteuid() == 0:
         os.chown(path, UID, GID)
@@ -40,7 +44,10 @@ def main() -> None:
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
     try:
-        settings, import_history = parse_startup_options(json.loads(Path(args.options).read_text(encoding="utf-8")))
+        settings, import_history = parse_startup_options(
+            json.loads(Path(args.options).read_text(encoding="utf-8")),
+            data_root=Path(args.data_root), share_root=Path(args.share_root),
+        )
         if args.check_config:
             print(json.dumps({"valid": True, "scan_enabled": settings.scan_enabled,
                               "upload_enabled": settings.upload_enabled,
@@ -48,7 +55,7 @@ def main() -> None:
             return
         os.umask(0o027)
         share = checked_directory(Path(args.share_root), create=False)
-        relative = Path(archive_subdir(settings.archive_subdirectory))
+        relative = Path(archive_subdir(settings.archive_subdirectory, scope=settings.storage_scope))
         # New parent folders are traversable. Existing parent permissions stay intact.
         parent = share
         for component in relative.parts[:-1]:
@@ -57,8 +64,8 @@ def main() -> None:
                 parent.mkdir(mode=0o755)
                 os.chmod(parent, 0o755)
             checked_directory(parent, create=False)
-        prepare_owned_directory(share / relative)
-        prepare_owned_directory(Path(args.data_root))
+        prepare_owned_directory(share / relative, settings.storage_scope)
+        prepare_owned_directory(Path(args.data_root), settings.storage_scope)
         if os.geteuid() == 0:
             os.setgroups([])
             os.setgid(GID)

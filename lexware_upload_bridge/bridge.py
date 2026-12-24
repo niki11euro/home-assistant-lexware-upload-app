@@ -115,12 +115,17 @@ def validate_local_url(value: str, *, mcp: bool = False) -> str:
     return value.rstrip("/")
 
 
-def archive_subdir(value: str) -> str:
+DEFAULT_SCOPE = "Belege"
+
+
+def archive_subdir(value: str, *, scope: str = DEFAULT_SCOPE) -> str:
+    if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.\-]{0,47}", scope):
+        raise BridgeError("invalid_archive", "Ungueltiger Archivbereich.")
     p = PurePosixPath(value)
     if p.is_absolute() or not p.parts or any(x in {"..", "."} for x in p.parts) or "\\" in value or "\x00" in value:
         raise BridgeError("invalid_archive", "Ungueltiger relativer Archivordner.")
     # This app is exclusively for business receipts. It must never target private paths.
-    if len(p.parts) < 2 or p.parts[0] != "Belege":
+    if len(p.parts) < 2 or p.parts[0] != scope:
         raise BridgeError("wrong_scope", "Der Archivordner muss unter Belege liegen.")
     return str(p)
 
@@ -194,10 +199,11 @@ class Settings:
     scan_timeout_seconds: int = 900
     mcp_timeout_seconds: int = 180
     min_free_mb: int = 512
+    storage_scope: str = field(default=DEFAULT_SCOPE, repr=False)
 
     @classmethod
-    def from_dict(cls, raw: dict[str, Any]) -> "Settings":
-        allowed = cls.__dataclass_fields__
+    def from_dict(cls, raw: dict[str, Any], *, storage_scope: str = DEFAULT_SCOPE) -> "Settings":
+        allowed = set(cls.__dataclass_fields__) - {"storage_scope"}
         unknown = set(raw) - set(allowed)
         if unknown:
             raise BridgeError("unknown_option", "Unbekannte App-Einstellung.")
@@ -206,7 +212,7 @@ class Settings:
             if raw["scan_resolution"] not in {"75", "100", "200", "300", "600", "1200"}:
                 raise BridgeError("invalid_resolution", "Die Aufloesung muss aus der angebotenen Liste gewaehlt werden.")
             raw["scan_resolution"] = int(raw["scan_resolution"])
-        s = cls(**raw)
+        s = cls(**raw, storage_scope=storage_scope)
         if type(s.scan_enabled) is not bool or type(s.upload_enabled) is not bool:
             raise BridgeError("invalid_flag", "Scan- und Uploadfreigabe muessen Schalter sein.")
         for name in ["scan_resolution", "scan_brightness", "scan_contrast", "max_upload_bytes", "scan_timeout_seconds", "mcp_timeout_seconds", "min_free_mb"]:
@@ -240,7 +246,7 @@ class Settings:
         validate_local_url(s.scanserv_url)
         if s.mcp_url:
             validate_local_url(s.mcp_url, mcp=True)
-        archive_subdir(s.archive_subdirectory)
+        archive_subdir(s.archive_subdirectory, scope=s.storage_scope)
         return s
 
     @property
@@ -255,7 +261,7 @@ class Store:
     def __init__(self, data_root: Path, share_root: Path, settings: Settings):
         self.settings = settings
         self.data_root = checked_directory(data_root, create=True)
-        self.root = checked_directory(share_root / archive_subdir(settings.archive_subdirectory), create=True)
+        self.root = checked_directory(share_root / archive_subdir(settings.archive_subdirectory, scope=settings.storage_scope), create=True)
         dbpath = data_root / "jobs.sqlite3"
         if dbpath.is_symlink():
             raise BridgeError("unsafe_database", "Die Auftragsdatenbank darf keine Verknuepfung sein.")
@@ -298,7 +304,7 @@ class Store:
         jid = str(uuid.uuid4())
         month = datetime.now(timezone.utc).strftime("%Y-%m")
         checked_directory(self.root / month / jid, create=True)
-        job = {"id": jid, "month": month, "scope": "Belege", "created_at": utc_now(),
+        job = {"id": jid, "month": month, "scope": self.settings.storage_scope, "created_at": utc_now(),
                "updated_at": utc_now(), "status": "queued", "resolution": resolution,
                "want_upload": want_upload, "source_filename": None, "original": None,
                "upload": None, "file_id": None, "voucher_id": None, "error": None,
@@ -1151,7 +1157,7 @@ class Manager:
             else:
                 completed = 2 if latest.get("upload") and latest.get("original") else (1 if latest.get("source_filename") else 0)
                 progress.update(stage="error", completed_steps=completed, label="Auftrag pruefen")
-        return {"version": VERSION, "scope": "Belege", "scan_enabled": self.settings.scan_enabled,
+        return {"version": VERSION, "scope": self.settings.storage_scope, "scan_enabled": self.settings.scan_enabled,
                 "upload_enabled": self.settings.upload_enabled, "busy": busy,
                 "scanner_configured": bool(self.settings.scanner_device_id),
                 "upload_backend": self.settings.upload_backend,

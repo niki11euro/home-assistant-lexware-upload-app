@@ -1,4 +1,4 @@
-# Lexware Upload 0.5.0
+# Lexware Upload 0.5.1
 
 Home-Assistant-App für einen ausdrücklich gestarteten Ablauf: eine Flachbettseite scannen, Original und Uploadkopie lokal sichern und die Belegdatei direkt an Lexware Office übergeben.
 
